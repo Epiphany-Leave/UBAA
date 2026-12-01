@@ -85,6 +85,7 @@ class Service implements IhomeService {
       ConnectionMode.webvpn,
     );
   }
+
   @override
   Future<IhomeResult<IhomeAppeal>> detail(int id, {bool mine = false}) async {
     detailCalls++;

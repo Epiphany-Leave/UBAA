@@ -1,0 +1,98 @@
+name: 个人 Android Release APK
+
+on:
+  push:
+    branches: [build/android-widget-release-20261205]
+    paths: [.github/workflows/personal-android-release.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  android-release:
+    if: github.repository == 'Epiphany-Leave/UBAA'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      ANDROID_ABI: arm64-v8a
+      ANDROID_TARGET: android-arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: e24232099076f2255b521354d4c043880175b66e
+          persist-credentials: false
+      - uses: ./.github/actions/toolchain
+      - uses: ./.github/actions/flutter
+      - name: 准备 Android 固定组件
+        shell: bash
+        run: |
+          source scripts/tools/versions.env
+          sdkmanager_bin="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          set +o pipefail
+          yes | "$sdkmanager_bin" --licenses >/dev/null
+          set -o pipefail
+          "$sdkmanager_bin" "platforms;android-$ANDROID_API" \
+            "build-tools;$ANDROID_BUILD_TOOLS" "ndk;$ANDROID_NDK" "cmake;$ANDROID_CMAKE"
+      - name: 缓存 Gradle Wrapper
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-wrapper-${{ hashFiles('apps/ubaa_flutter/android/gradle/wrapper/gradle-wrapper.properties') }}
+      - name: 缓存 Gradle 依赖
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        env:
+          TAR_OPTIONS: '--exclude=*.lock --exclude=gc.properties'
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: ${{ runner.os }}-gradle-deps-v1-${{ hashFiles('apps/ubaa_flutter/android/gradle/wrapper/gradle-wrapper.properties') }}-${{ hashFiles('apps/ubaa_flutter/android/**/*.gradle.kts', 'apps/ubaa_flutter/android/gradle.properties', 'packages/ubaa_bindings/android/build.gradle', 'pubspec.lock', 'scripts/tools/versions.env') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-deps-v1-${{ hashFiles('apps/ubaa_flutter/android/gradle/wrapper/gradle-wrapper.properties') }}-
+      - name: 准备 Gradle Wrapper
+        shell: bash
+        working-directory: apps/ubaa_flutter/android
+        run: |
+          just flutter precache --android
+          wrapper="$UBAA_FLUTTER_HOME/bin/cache/artifacts/gradle_wrapper"
+          install -m 0755 "$wrapper/gradlew" gradlew
+          install -m 0644 "$wrapper/gradle/wrapper/gradle-wrapper.jar" gradle/wrapper/gradle-wrapper.jar
+          ./gradlew --version
+      - name: 编译无签名 arm64 Release
+        shell: bash
+        run: |
+          build_log=$(mktemp)
+          trap 'rm -f "$build_log"' EXIT
+          for attempt in 1 2 3; do
+            if just flutter-build platform=android-apk mode=release 2>&1 | tee "$build_log"; then
+              exit 0
+            else
+              build_result=("${PIPESTATUS[@]}")
+            fi
+            if (( build_result[0] == 0 )); then
+              exit "${build_result[1]}"
+            fi
+            if [[ "$attempt" == 3 ]] || ! grep -Eq 'Gradle threw an error while downloading artifacts from the network|could not resolve plugin artifact|status code 429([^[:alnum:]_]|$)' "$build_log"; then
+              exit "${build_result[0]}"
+            fi
+            sleep "$((attempt * 60))"
+          done
+      - name: 核验 Release 属性与单一架构
+        shell: bash
+        run: |
+          source scripts/tools/versions.env
+          apk=$(find apps/ubaa_flutter/build/app/outputs/flutter-apk -maxdepth 1 -name '*release*.apk' -print -quit)
+          test -n "$apk"
+          bash scripts/release/verify-flutter-artifact.sh android-apk "$apk" arm64-v8a
+          "$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS/aapt2" dump badging "$apk" > "$RUNNER_TEMP/release-badging.txt"
+          if grep -q application-debuggable "$RUNNER_TEMP/release-badging.txt"; then
+            printf 'error: APK 不应允许调试\n' >&2
+            exit 1
+          fi
+          unzip -Z1 "$apk" | grep -Fx lib/arm64-v8a/libapp.so
+          mkdir -p dist/personal_release
+          cp "$apk" dist/personal_release/UBAA-2.2.0-arm64-release-unsigned.apk
+          printf 'source=e24232099076f2255b521354d4c043880175b66e\nmode=release\nabi=arm64-v8a\n' > dist/personal_release/build-info.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: UBAA-2.2.0-arm64-release-unsigned
+          path: dist/personal_release/
+          if-no-files-found: error

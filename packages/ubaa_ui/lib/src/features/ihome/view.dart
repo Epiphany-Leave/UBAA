@@ -249,6 +249,35 @@ class _IhomeViewState extends State<IhomeView> {
     }
   }
 
+  List<Widget> _readErrors() {
+    return [
+      if (_error case final error?)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: UiInlineRetry(
+            message: error.message,
+            error: error,
+            onRetry: () => _load(),
+          ),
+        ),
+      if (_configError case final error? when !_notices)
+        UiInlineRetry(
+          message: error.message,
+          error: error,
+          onRetry: _loadConfig,
+        ),
+      if (_error?.code == UbaaErrorCode.businessRejected ||
+          (!_notices && _configError?.code == UbaaErrorCode.businessRejected))
+        const Padding(
+          padding: EdgeInsets.only(bottom: 12),
+          child: Text(
+            '如果是首次使用 iHome，请用同一学校账号登录 iHome 官网（i.buaa.edu.cn），'
+            '按提示阅读并确认《用户须知》，再回到 UBAA 重试。',
+          ),
+        ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     if (widget.service == null)
@@ -308,21 +337,7 @@ class _IhomeViewState extends State<IhomeView> {
       if (!_notices) ..._filters() else const SizedBox(height: 12),
       // 只有首次读取在页面内占位；刷新保留原内容。
       if (_loading && empty) const LoadingPlaceholder(compact: true),
-      if (_error case final error?)
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          child: UiInlineRetry(
-            message: error.message,
-            error: error,
-            onRetry: () => _load(),
-          ),
-        ),
-      if (_configError case final error? when !_notices)
-        UiInlineRetry(
-          message: error.message,
-          error: error,
-          onRetry: _loadConfig,
-        ),
+      ..._readErrors(),
       if (!_loading && _error == null && empty)
         const UiStatePanel(
           compact: true,

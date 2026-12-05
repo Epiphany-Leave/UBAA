@@ -51,6 +51,7 @@ IhomeResult<IhomePage> page(
 class Service implements IhomeService {
   final queries = <IhomeQuery>[];
   Future<IhomeResult<IhomePage>> Function(IhomeQuery)? load;
+  UiError? configError;
   int detailCalls = 0;
   IhomeAppeal? detailValue;
   final writes = <(int, IhomeReaction, bool, ConnectionMode)>[];
@@ -73,14 +74,18 @@ class Service implements IhomeService {
   }
 
   @override
-  Future<IhomeResult<IhomeConfig>> config() async => const IhomeResult(
-    IhomeConfig(
-      supportEnabled: true,
-      supportLabel: '支持',
-      categories: [IhomeCategory(id: 7, name: '生活服务')],
-    ),
-    ConnectionMode.webvpn,
-  );
+  Future<IhomeResult<IhomeConfig>> config() async {
+    if (configError case final error?) throw error;
+    return const IhomeResult(
+      IhomeConfig(
+        supportEnabled: true,
+        supportLabel: '支持',
+        categories: [IhomeCategory(id: 7, name: '生活服务')],
+      ),
+      ConnectionMode.webvpn,
+    );
+  }
+
   @override
   Future<IhomeResult<IhomeAppeal>> detail(int id, {bool mine = false}) async {
     detailCalls++;
@@ -152,6 +157,38 @@ Future<void> mount(
 }
 
 void main() {
+  testWidgets('iHome 读取被拒时只提示一次首次使用须知，重试成功后恢复', (tester) async {
+    const listError = UiError(
+      code: UbaaErrorCode.businessRejected,
+      title: '读取失败',
+      message: '诉求列表读取被拒绝',
+    );
+    const configError = UiError(
+      code: UbaaErrorCode.businessRejected,
+      title: '读取失败',
+      message: '分类与设置读取被拒绝',
+    );
+    final service = Service()
+      ..configError = configError
+      ..load = (_) async => throw listError;
+    await mount(tester, service);
+    final guidance = find.textContaining('《用户须知》');
+    expect(guidance, findsOneWidget);
+    expect(find.text(listError.message), findsOneWidget);
+    expect(find.text(configError.message), findsOneWidget);
+
+    service.load = (_) async => page(42);
+    await tester.tap(find.text('重试').first);
+    await tester.pumpAndSettle();
+    expect(find.text('测试诉求'), findsOneWidget);
+    expect(guidance, findsOneWidget);
+
+    service.configError = null;
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+    expect(guidance, findsNothing);
+  });
+
   testWidgets('同账号服务恢复保留已展开内容，恢复期间禁止关注操作', (tester) async {
     final previous = Service();
     await mount(tester, previous, scope: 'fixture');
@@ -362,6 +399,8 @@ void main() {
     await tester.tap(find.byTooltip('刷新'));
     await tester.pumpAndSettle();
     expect(find.text('我的评价：评价1'), findsOneWidget);
+    expect(find.text('读取失败，请稍后重试'), findsOneWidget);
+    expect(find.textContaining('《用户须知》'), findsNothing);
   });
   testWidgets('搜索提交到服务且切换个人列表清除公共筛选', (tester) async {
     final service = Service();
